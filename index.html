@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Join a video call</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#060d1a;color:#f4f7fc;min-height:100vh}
+main{max-width:380px;margin:0 auto;padding:60px 20px;text-align:center}
+input,button{font:inherit;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:inherit;padding:11px 14px}
+input{width:100%;margin:16px 0 10px}
+button{font-weight:600;cursor:pointer}
+button.primary{background:#2e7d32;border-color:#2e7d32}
+#msg{margin-top:16px;min-height:22px;opacity:.85}
+#call{position:fixed;top:0;left:0;right:0;height:100vh;height:100dvh;background:#060d1a;display:none;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+#bar{display:flex;justify-content:flex-end;gap:10px;align-items:center;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));background:#0d1f38}
+#bar button{padding:7px 14px}
+#daily{flex:1;min-height:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>NAGeo video call</h1>
+  <form id="f">
+    <input id="name" maxlength="40" placeholder="Your name" autocomplete="name" required>
+    <button class="primary">Ask to join</button>
+  </form>
+  <div id="msg" role="status"></div>
+</main>
+<div id="call">
+  <div id="bar"><span id="note"></span><button type="button" id="share">Ask to share screen</button></div>
+  <div id="daily"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@daily-co/daily-js"></script>
+<script>
+var API = 'https://hpgwwegjsxyxovdattoc.supabase.co/functions/v1/video-guest';
+var KEY = 'sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H';
+var $ = function(id){ return document.getElementById(id); };
+var id = null, frame = null, timer = null, allowed = false, sharing = false, noHost = 0;
+var canShare = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+
+async function api(body) {
+  var r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: KEY }, body: JSON.stringify(body) });
+  var j = await r.json().catch(function(){ return {}; });
+  if (!r.ok) throw new Error(j.error || 'Could not reach the server. Check your internet.');
+  return j;
+}
+async function end(text) {
+  clearTimeout(timer); id = null; allowed = sharing = false; noHost = 0;
+  var f = frame; frame = null;
+  if (f) { try { await f.destroy(); } catch (e) {} }
+  $('call').style.display = 'none'; $('f').hidden = false; $('msg').textContent = text || '';
+}
+function drawShare() {
+  var b = $('share');
+  b.hidden = !canShare;
+  b.disabled = false;
+  b.textContent = !allowed ? 'Ask to share screen' : sharing ? 'Stop sharing' : 'Share screen';
+}
+async function poll() {
+  var mine = id; if (!mine) return;
+  try {
+    var s = await api({ action: 'status', id: mine });
+    if (id !== mine) return;
+    if (s.status === 'denied') return end('Your request to join was declined.');
+    if (s.status === 'removed') return end('You are no longer in this call.');
+    if (s.status === 'admitted') await enter(s);
+    else if (s.status === 'joined' && frame) {
+      // A guest does not stay on alone after the team has left.
+      noHost = s.host ? 0 : noHost + 1;
+      if (noHost >= 30) return end('The team has left the call.');
+      if (s.share === 'allowed' && !allowed) { allowed = true; drawShare(); $('note').textContent = 'You can share your screen now.'; }
+      if (s.share === 'none' && !allowed && $('share').disabled) { drawShare(); $('note').textContent = 'Screen sharing was not approved.'; }
+    }
+  } catch (e) { $('msg').textContent = e.message; }
+  if (id === mine) timer = setTimeout(poll, 4000);
+}
+async function enter(s) {
+  $('call').style.display = 'flex'; $('note').textContent = ''; $('msg').textContent = '';
+  frame = window.DailyIframe.createFrame($('daily'), { showLeaveButton: true, iframeStyle: { width: '100%', height: '100%', border: '0' } });
+  frame.on('left-meeting', function(){ end('You left the call.'); });
+  frame.on('error', function(){ end('You are no longer in this call.'); });
+  frame.on('local-screen-share-started', function(){ sharing = true; drawShare(); });
+  frame.on('local-screen-share-stopped', function(){ sharing = false; drawShare(); });
+  drawShare();
+  await frame.join({ url: s.url, token: s.token });
+}
+$('share').onclick = async function(){
+  if (allowed) { if (sharing) frame.stopScreenShare(); else frame.startScreenShare(); return; }
+  this.disabled = true; this.textContent = 'Waiting for approval';
+  try { await api({ action: 'ask_share', id: id }); $('note').textContent = ''; } catch (e) { $('note').textContent = e.message; drawShare(); }
+};
+$('f').onsubmit = async function(ev){
+  ev.preventDefault();
+  $('msg').textContent = '';
+  try {
+    var r = await api({ action: 'knock', invite: location.hash.slice(1), name: $('name').value });
+    id = r.id; $('f').hidden = true;
+    $('msg').textContent = 'Waiting for someone in "' + r.room + '" to let you in. Keep this page open.';
+    poll();
+  } catch (e) { $('msg').textContent = e.message; }
+};
+if (location.hash.length < 2) { $('f').hidden = true; $('msg').textContent = 'This link is missing its invite code. Ask for it again.'; }
+</script>
+</body>
+</html>
